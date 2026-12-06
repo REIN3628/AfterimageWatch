@@ -1,0 +1,190 @@
+<?xml version='1.0' encoding='utf-8'?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003" ToolsVersion="4.0">
+  <ItemGroup>
+    <Filter Include="App">
+      <UniqueIdentifier>{f581800f-1f80-53c8-bd9d-0c76e2ad31b4}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Audio">
+      <UniqueIdentifier>{1c2c731d-2f08-5710-92b4-af44233d3877}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Enemy">
+      <UniqueIdentifier>{98de0173-cb38-5016-b51a-3b811b25d3d5}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Gameplay">
+      <UniqueIdentifier>{84249f64-4821-52f0-b520-c51b1273612c}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Graphics">
+      <UniqueIdentifier>{417c4c0e-5616-567e-95de-ab44fce11b80}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Player">
+      <UniqueIdentifier>{37c45c26-a3b6-58f2-a31f-575f20be2a87}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Tests">
+      <UniqueIdentifier>{08c95972-b402-5b3a-a3b9-36f843a24550}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="ThirdParty">
+      <UniqueIdentifier>{f5f33457-2e34-5da6-b899-a59aa0fab59b}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="ThirdParty\imgui">
+      <UniqueIdentifier>{91d6069f-3785-5a6a-8d1d-04edfa5c6e97}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="UI">
+      <UniqueIdentifier>{1ea2a9e5-030f-59f1-86f1-7d8cac856b61}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="World">
+      <UniqueIdentifier>{b0197a77-e54a-571a-8ccb-6d7192226b42}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="App\GameApp.cpp">
+      <Filter>App</Filter>
+    </ClCompile>
+    <ClCompile Include="App\GameWindow.cpp">
+      <Filter>App</Filter>
+    </ClCompile>
+    <ClCompile Include="Audio\AudioSystem.cpp">
+      <Filter>Audio</Filter>
+    </ClCompile>
+    <ClCompile Include="Enemy\EnemyController.cpp">
+      <Filter>Enemy</Filter>
+    </ClCompile>
+    <ClCompile Include="Enemy\Navigation.cpp">
+      <Filter>Enemy</Filter>
+    </ClCompile>
+    <ClCompile Include="Gameplay\RepairMission.cpp">
+      <Filter>Gameplay</Filter>
+    </ClCompile>
+    <ClCompile Include="Graphics\TextOverlay.cpp">
+      <Filter>Graphics</Filter>
+    </ClCompile>
+    <ClCompile Include="Graphics\HudRenderer.cpp">
+      <Filter>Graphics</Filter>
+    </ClCompile>
+    <ClCompile Include="Graphics\StageRenderer.cpp">
+      <Filter>Graphics</Filter>
+    </ClCompile>
+    <ClCompile Include="main.cpp" />
+    <ClCompile Include="Player\PlayerController.cpp">
+      <Filter>Player</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\StartScreen.cpp">
+      <Filter>UI</Filter>
+    </ClCompile>
+    <ClCompile Include="World\Collision.cpp">
+      <Filter>World</Filter>
+    </ClCompile>
+    <ClCompile Include="World\Stage.cpp">
+      <Filter>World</Filter>
+    </ClCompile>
+    <ClCompile Include="ThirdParty\imgui\imgui.cpp">
+      <Filter>ThirdParty\imgui</Filter>
+    </ClCompile>
+    <ClCompile Include="ThirdParty\imgui\imgui_draw.cpp">
+      <Filter>ThirdParty\imgui</Filter>
+    </ClCompile>
+    <ClCompile Include="ThirdParty\imgui\imgui_impl_dx11.cpp">
+      <Filter>ThirdParty\imgui</Filter>
+    </ClCompile>
+    <ClCompile Include="ThirdParty\imgui\imgui_impl_win32.cpp">
+      <Filter>ThirdParty\imgui</Filter>
+    </ClCompile>
+    <ClCompile Include="ThirdParty\imgui\imgui_tables.cpp">
+      <Filter>ThirdParty\imgui</Filter>
+    </ClCompile>
+    <ClCompile Include="ThirdParty\imgui\imgui_widgets.cpp">
+      <Filter>ThirdParty\imgui</Filter>
+    </ClCompile>
+    <ClInclude Include="App\GameApp.h">
+      <Filter>App</Filter>
+    </ClInclude>
+    <ClInclude Include="App\GameWindow.h">
+      <Filter>App</Filter>
+    </ClInclude>
+    <ClInclude Include="Audio\AudioSettings.h">
+      <Filter>Audio</Filter>
+    </ClInclude>
+    <ClInclude Include="Audio\AudioSystem.h">
+      <Filter>Audio</Filter>
+    </ClInclude>
+    <ClInclude Include="Audio\SpatialAudio.h">
+      <Filter>Audio</Filter>
+    </ClInclude>
+    <ClInclude Include="Enemy\EnemyController.h">
+      <Filter>Enemy</Filter>
+    </ClInclude>
+    <ClInclude Include="Enemy\Navigation.h">
+      <Filter>Enemy</Filter>
+    </ClInclude>
+    <ClInclude Include="Enemy\RepairHearing.h">
+      <Filter>Enemy</Filter>
+    </ClInclude>
+    <ClInclude Include="Enemy\SearchBehavior.h">
+      <Filter>Enemy</Filter>
+    </ClInclude>
+    <ClInclude Include="Gameplay\RepairMission.h">
+      <Filter>Gameplay</Filter>
+    </ClInclude>
+    <ClInclude Include="Gameplay\TensionSettings.h">
+      <Filter>Gameplay</Filter>
+    </ClInclude>
+    <ClInclude Include="Graphics\StageRenderer.h">
+      <Filter>Graphics</Filter>
+    </ClInclude>
+    <ClInclude Include="Graphics\StageShader.h">
+      <Filter>Graphics</Filter>
+    </ClInclude>
+    <ClInclude Include="MissionChecks.h" />
+    <ClInclude Include="Player\PlayerController.h">
+      <Filter>Player</Filter>
+    </ClInclude>
+    <ClInclude Include="RepairMission.h" />
+    <ClInclude Include="Stage.h" />
+    <ClInclude Include="StageChecks.h" />
+    <ClInclude Include="StageRenderer.h" />
+    <ClInclude Include="Tests\AudioChecks.h">
+      <Filter>Tests</Filter>
+    </ClInclude>
+    <ClInclude Include="Tests\EnemyChecks.h">
+      <Filter>Tests</Filter>
+    </ClInclude>
+    <ClInclude Include="Tests\MissionChecks.h">
+      <Filter>Tests</Filter>
+    </ClInclude>
+    <ClInclude Include="Tests\RepairHearingChecks.h">
+      <Filter>Tests</Filter>
+    </ClInclude>
+    <ClInclude Include="Tests\SearchChecks.h">
+      <Filter>Tests</Filter>
+    </ClInclude>
+    <ClInclude Include="Tests\StageChecks.h">
+      <Filter>Tests</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\StartScreen.h">
+      <Filter>UI</Filter>
+    </ClInclude>
+    <ClInclude Include="World\Collision.h">
+      <Filter>World</Filter>
+    </ClInclude>
+    <ClInclude Include="World\Stage.h">
+      <Filter>World</Filter>
+    </ClInclude>
+    <ClInclude Include="Graphics\TextOverlay.h">
+      <Filter>Graphics</Filter>
+    </ClInclude>
+    <ClInclude Include="Gameplay\NightShift.h">
+      <Filter>Gameplay</Filter>
+    </ClInclude>
+    <ClInclude Include="Gameplay\Apparition.h">
+      <Filter>Gameplay</Filter>
+    </ClInclude>
+    <ClInclude Include="Gameplay\AnomalySystem.h">
+      <Filter>Gameplay</Filter>
+    </ClInclude>
+    <ClInclude Include="World\BuildingSystems.h">
+      <Filter>World</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\DeveloperPanel.h">
+      <Filter>UI</Filter>
+    </ClInclude>
+  </ItemGroup>
+</Project>
