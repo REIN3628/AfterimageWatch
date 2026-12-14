@@ -13,7 +13,8 @@ class AudioSystem
         Repair,
         Alert,
         Presence,
-        PlayerStep
+        PlayerStep,
+        Scream // ジャンプスケアの悲鳴。距離に関係なく正面から大きく鳴る
     };
     AudioSystem();
     ~AudioSystem();

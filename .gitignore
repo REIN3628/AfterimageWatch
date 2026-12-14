@@ -18,3 +18,7 @@ game-settings.txt.tmp
 v4*.bmp
 capture-error.txt
 verification-*.txt
+
+# 自動確認で保存した画面とバックアップはGitHubに上げない
+capture/
+_backup_*/

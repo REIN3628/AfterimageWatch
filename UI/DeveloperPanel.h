@@ -81,6 +81,11 @@ class DeveloperPanel
     float brightness = .5f;
     float fogDistance = 12.f; // この距離で暗闇に溶け込む 5mは強い暗闇
     float exposure = 1.2f; // トーンマッピング前の露出
+    // ポストエフェクト（Graphics/PostShader.h）の強さ。0で無効。チェックを外すと加工前と比較できる。
+    bool postEffects = true;
+    bool requestScare = false; // 「ジャンプスケアを試す」が押されたらtrue。GameAppが受け取って戻す
+    bool requestEnding = false; // 「最後の演出を試す」が押されたらtrue。報告なしで朝6時にする
+    float vignette = 1, filmGrain = 1, chromaticAberration = 1, fearDistortion = 1, cameraEffect = 1;
     bool showPerformance = false;
     float fps = 0;
     ~DeveloperPanel()
@@ -135,6 +140,22 @@ class DeveloperPanel
             ImGui::Checkbox("通常時にもFPSを表示", &showPerformance);
             ImGui::SliderFloat("暗闇になる距離 m", &fogDistance, 5, 30);
             ImGui::SliderFloat("露出", &exposure, .3f, 3);
+            // 画面全体の後処理。恐怖度に合わせて強くなるので、下の「恐怖度」スライダーで変化を確認できる。
+            if (ImGui::CollapsingHeader("ポストエフェクト（画面の後処理）"))
+            {
+                ImGui::Checkbox("ポストエフェクトを使う（外すと加工前と比較）", &postEffects);
+                ImGui::SliderFloat("ビネット（四隅の暗さ）", &vignette, 0, 2);
+                ImGui::SliderFloat("フィルムグレイン", &filmGrain, 0, 2);
+                ImGui::SliderFloat("色収差", &chromaticAberration, 0, 2);
+                ImGui::SliderFloat("恐怖のゆがみ・色抜け", &fearDistortion, 0, 2);
+                ImGui::SliderFloat("監視カメラの映像効果", &cameraEffect, 0, 1);
+                ImGui::TextWrapped("恐怖度が上がるほど強くなります。下の「恐怖度」スライダーで確認できます。");
+            }
+            if (ImGui::Button("ジャンプスケアを試す"))
+                requestScare = true;
+            ImGui::SameLine();
+            if (ImGui::Button("最後の演出を試す"))
+                requestEnding = true;
             ImGui::SliderFloat("歩行速度 m/秒", &TensionSettings::PlayerWalkSpeed, 1, 5);
             ImGui::SliderFloat("走行速度 m/秒", &TensionSettings::PlayerSprintSpeed, TensionSettings::PlayerWalkSpeed, 8);
             TensionSettings::PlayerSprintSpeed = std::max(TensionSettings::PlayerWalkSpeed, TensionSettings::PlayerSprintSpeed);

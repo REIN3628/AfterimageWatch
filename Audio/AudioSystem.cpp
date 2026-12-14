@@ -18,7 +18,7 @@ struct AudioSystem::Impl
     Microsoft::WRL::ComPtr<IXAudio2> engine;
     IXAudio2MasteringVoice *master = nullptr;
     std::array<IXAudio2SourceVoice *, 8> voices{};
-    std::array<std::vector<short>, 5> samples;
+    std::array<std::vector<short>, 6> samples;
     bool ready = false, ownsCom = false;
     ~Impl()
     {
@@ -57,9 +57,10 @@ AudioSystem::AudioSystem() : impl(std::make_unique<Impl>())
     std::uniform_real_distribution<float> noise(-1, 1);
     // 音声波形を最初に作り、再生中はこの配列を使い回す。毎フレームの確保を避ける。
     // サンプル数44100=1秒。sinは低音、noiseは擦れ、expは時間による減衰を作る。
-    for (int cue = 0; cue < 5; ++cue)
+    float screamPhase = 0; // 悲鳴は高さが変わるので、位相を少しずつ足して波を作る
+    for (int cue = 0; cue < 6; ++cue)
     {
-        int count = cue == 3 ? 35280 : cue == 2 ? 22050 : 8820;
+        int count = cue == 5 ? 44100 : cue == 3 ? 35280 : cue == 2 ? 22050 : 8820;
         auto &data = impl->samples[cue];
         // 配列の要素数を指定した数へ変更する。
         data.resize(count);
@@ -89,6 +90,18 @@ AudioSystem::AudioSystem() : impl(std::make_unique<Impl>())
             if (cue == 4)
                 // 正弦波で音の振動を作る 周波数を大きくすると高い音になる
                 wave = (.45f * std::sin(6.283185f * 130 * t) + .2f * noise(random)) * std::exp(-t * 30);
+            // 悲鳴：高い声が揺れながら下がっていく。倍音を重ねてかすれた叫びにし、最初に低い衝撃音を入れる
+            if (cue == 5)
+            {
+                float pitch = 880 - 380 * t + 70 * std::sin(t * 37);
+                screamPhase += 6.283185f * pitch / 44100.0f;
+                float voice = 0;
+                for (int k = 1; k <= 7; ++k)
+                    voice += std::sin(screamPhase * k + .3f * k) / k;
+                float rasp = noise(random) * (.35f + .25f * std::sin(t * 60));
+                float hit = .9f * std::sin(6.283185f * 52 * t) * std::exp(-t * 9);
+                wave = ((.55f * voice + rasp) * std::min(1.0f, t * 60) * std::exp(-t * 1.8f) + hit) * .9f;
+            }
             // 値を指定した最小値から最大値の範囲へ収める。
             data[i] = static_cast<short>(std::clamp(wave * attack, -1.0f, 1.0f) * 22000);
         }
@@ -133,6 +146,8 @@ void AudioSystem::Play(Cue cue, DirectX::XMFLOAT3 source, DirectX::XMFLOAT3 list
     // 発見時の通知音だけは、距離に依存しない中央の音として扱う。
     if (cue == Cue::Alert)
         mix = {0.30f, 0.70710678f, 0.70710678f};
+    if (cue == Cue::Scream)
+        mix = {0.95f, 0.70710678f, 0.70710678f};
     if (mix.volume <= 0.0f)
         // この関数の残りの処理を行わず、呼び出し元へ戻る。
         return;

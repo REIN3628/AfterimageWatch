@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -179,10 +179,12 @@
     <ClInclude Include="Gameplay\TensionSettings.h" />
     <ClInclude Include="Graphics\StageRenderer.h" />
     <ClInclude Include="Graphics\StageShader.h" />
+    <ClInclude Include="Graphics\PostShader.h" />
     <ClInclude Include="MissionChecks.h">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
     </ClInclude>
     <ClInclude Include="Player\PlayerController.h" />
+    <ClInclude Include="Input\Gamepad.h" />
     <ClInclude Include="RepairMission.h">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
     </ClInclude>
@@ -223,6 +225,12 @@
 <ClCompile Include="ThirdParty\imgui\imgui_widgets.cpp" />
 <ClInclude Include="UI\DeveloperPanel.h" />
 </ItemGroup>
+<ItemDefinitionGroup>
+<ClCompile>
+<RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
+<RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
+</ClCompile>
+</ItemDefinitionGroup>
 <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

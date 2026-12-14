@@ -2,6 +2,7 @@
 // 実装。役割と変更点は対応するヘッダーのコメントを参照。
 #include "StageRenderer.h"
 #include "StageShader.h"
+#include "PostShader.h"
 
 void Renderer::Initialize(HWND window, const Stage &stage, bool software)
 {
@@ -57,6 +58,25 @@ void Renderer::Initialize(HWND window, const Stage &stage, bool software)
     rs.DepthClipEnable = TRUE;
     // DirectX処理が失敗した場合に例外を発生させる。
     Check(device->CreateRasterizerState(&rs, rasterizer.GetAddressOf()));
+    // ポストエフェクト用のシェーダー・定数バッファ・サンプラーを作る。
+    {
+        auto postVs = CompilePost("VS", "vs_5_0"), postPs = CompilePost("PS", "ps_5_0");
+        Check(device->CreateVertexShader(postVs->GetBufferPointer(), postVs->GetBufferSize(), nullptr,
+                                         postVertexShader.GetAddressOf()));
+        Check(device->CreatePixelShader(postPs->GetBufferPointer(), postPs->GetBufferSize(), nullptr,
+                                        postPixelShader.GetAddressOf()));
+        D3D11_BUFFER_DESC postBuffer{};
+        postBuffer.ByteWidth = sizeof(XMFLOAT4) * 4; // screen / amount / camera / scare
+        postBuffer.Usage = D3D11_USAGE_DEFAULT;
+        postBuffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        Check(device->CreateBuffer(&postBuffer, nullptr, postConstants.GetAddressOf()));
+        // 画像の端を読むときは端の色を繰り返す（色収差で画面外を読んでも黒くならない）。
+        D3D11_SAMPLER_DESC sampler{};
+        sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampler.MaxLOD = D3D11_FLOAT32_MAX;
+        Check(device->CreateSamplerState(&sampler, postSampler.GetAddressOf()));
+    }
     // 敵は原点を中心に作り、描く時だけ座標を移す。地形の衝突箱には混ぜない。
     Stage silhouette;
     // 配列の要素をすべて取り除く。
@@ -78,7 +98,7 @@ void Renderer::Initialize(HWND window, const Stage &stage, bool software)
 
 void Renderer::Resize(UINT w, UINT h)
 {
-    if (!swapChain || !w || !h)
+    if (!swapChain || !w || !h || (w == width && h == height))
         // この関数の残りの処理を行わず、呼び出し元へ戻る。
         return;
     context->OMSetRenderTargets(0, nullptr, nullptr);
@@ -86,6 +106,10 @@ void Renderer::Resize(UINT w, UINT h)
     target.Reset();
     // 状態を開始時の値へ戻す。
     depth.Reset();
+    // 画面サイズが変わるので、シーン画像も作り直す。
+    sceneView.Reset();
+    sceneTarget.Reset();
+    sceneTexture.Reset();
     width = w;
     height = h;
     // DirectX処理が失敗した場合に例外を発生させる。
@@ -113,9 +137,12 @@ void Renderer::Draw(XMFLOAT3 position, float yaw, float pitch, bool flashlight)
     // CPU側の最新データをGPUリソースへ転送する。
     context->UpdateSubresource(constants.Get(), 0, nullptr, &frame, 0, 0);
     const float clear[] = {.018f, .028f, .04f, 1};
-    context->ClearRenderTargetView(target.Get(), clear);
+    // ポストエフェクトが有効ならシーン画像へ、無効なら従来どおり画面へ直接描く。
+    ID3D11RenderTargetView *scene = post.enabled && sceneTarget ? sceneTarget.Get() : target.Get();
+    scenePending = scene != target.Get();
+    context->ClearRenderTargetView(scene, clear);
     context->ClearDepthStencilView(depth.Get(), D3D11_CLEAR_DEPTH, 1, 0);
-    context->OMSetRenderTargets(1, target.GetAddressOf(), depth.Get());
+    context->OMSetRenderTargets(1, &scene, depth.Get());
     D3D11_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     context->RSSetViewports(1, &viewport);
     context->RSSetState(rasterizer.Get());
@@ -214,6 +241,17 @@ void Renderer::CreateTarget()
     Check(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()));
     // DirectX処理が失敗した場合に例外を発生させる。
     Check(device->CreateDepthStencilView(texture.Get(), nullptr, depth.GetAddressOf()));
+    // ポストエフェクト用のシーン画像。描画先にもシェーダーの入力にも使えるようにする。
+    // 形式は画面と同じにして、効果をすべて0にした時は従来と同じ見た目になるようにする。
+    sceneView.Reset();
+    sceneTarget.Reset();
+    sceneTexture.Reset();
+    D3D11_TEXTURE2D_DESC sceneDesc = desc;
+    sceneDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sceneDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    Check(device->CreateTexture2D(&sceneDesc, nullptr, sceneTexture.GetAddressOf()));
+    Check(device->CreateRenderTargetView(sceneTexture.Get(), nullptr, sceneTarget.GetAddressOf()));
+    Check(device->CreateShaderResourceView(sceneTexture.Get(), nullptr, sceneView.GetAddressOf()));
 }
 
 void Renderer::BuildMesh(const Stage &stage)
@@ -290,4 +328,55 @@ bool Renderer::Project(XMFLOAT3 world, XMFLOAT2& screen) const
     if (p.w <= .05f || p.z < 0 || p.z > p.w) return false;
     screen = {(p.x / p.w + 1) * width * .5f, (1 - p.y / p.w) * height * .5f};
     return screen.x >= 0 && screen.x <= width && screen.y >= 0 && screen.y <= height;
+}
+
+// シーン画像を画面全体の三角形に貼り、PostShader.hの効果をかけてバックバッファへ描く。
+void Renderer::PostProcess()
+{
+    if (!scenePending)
+        return;
+    scenePending = false;
+    struct PostFrame
+    {
+        XMFLOAT4 screen, amount, camera, scare;
+    } frame{};
+    // 経過時間はノイズや揺れのアニメーションに使う。1時間ごとに0へ戻して小数の精度を保つ。
+    const float seconds = static_cast<float>(GetTickCount64() % 3600000) / 1000.0f;
+    frame.screen = {static_cast<float>(width), static_cast<float>(height), seconds, std::clamp(post.fear, 0.0f, 1.0f)};
+    frame.amount = {post.vignette, post.grain, post.aberration, post.distortion};
+    frame.camera = {std::clamp(post.camera, 0.0f, 1.0f), 0, 0, 0};
+    frame.scare = {std::clamp(post.scare, 0.0f, 1.0f), post.scare >= 0 ? 1.0f : 0.0f, 0, 0};
+    context->UpdateSubresource(postConstants.Get(), 0, nullptr, &frame, 0, 0);
+    // 描画先を画面（バックバッファ）へ戻す。全画面に描くので深度は使わない。
+    context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
+    D3D11_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
+    context->RSSetViewports(1, &viewport);
+    context->RSSetState(rasterizer.Get());
+    // 頂点バッファは使わず、頂点シェーダーが頂点番号から三角形を作る。
+    context->IASetInputLayout(nullptr);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(postVertexShader.Get(), nullptr, 0);
+    context->PSSetShader(postPixelShader.Get(), nullptr, 0);
+    context->PSSetConstantBuffers(0, 1, postConstants.GetAddressOf());
+    context->PSSetShaderResources(0, 1, sceneView.GetAddressOf());
+    context->PSSetSamplers(0, 1, postSampler.GetAddressOf());
+    context->Draw(3, 0);
+    // 次のフレームでシーン画像へ描けるよう、入力としての割り当てを外す。
+    ID3D11ShaderResourceView *none = nullptr;
+    context->PSSetShaderResources(0, 1, &none);
+    // 以降の描画が従来どおり動くよう、3D用の定数バッファを戻す。
+    context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
+}
+
+ComPtr<ID3DBlob> Renderer::CompilePost(const char *entry, const char *profile)
+{
+    ComPtr<ID3DBlob> code, errors;
+    // HLSLのソースをGPU用プログラムへコンパイルする。
+    HRESULT result = D3DCompile(PostShader, sizeof(PostShader) - 1, "PostShader", nullptr, nullptr, entry,
+                                profile, D3DCOMPILE_ENABLE_STRICTNESS, 0, code.GetAddressOf(),
+                                errors.GetAddressOf());
+    if (FAILED(result))
+        throw std::runtime_error(errors ? static_cast<const char *>(errors->GetBufferPointer())
+                                        : "Post shader compile failed.");
+    return code;
 }

@@ -7,6 +7,7 @@
 #include "../Gameplay/Apparition.h"
 #include "../Graphics/TextOverlay.h"
 #include "../Player/PlayerController.h"
+#include "../Input/Gamepad.h"
 #include "../UI/DeveloperPanel.h"
 #include "../UI/StartScreen.h"
 #include "GameWindow.h"
@@ -20,7 +21,8 @@ namespace
 // 押した瞬間だけ反応する操作と、押している間の移動を分ける。
 bool Held(int key)
 {
-    return (GetAsyncKeyState(key) & 0x8000) != 0;
+    // キーボードに加え、そのキーに割り当てたコントローラーのボタンも押下として扱う（Input/Gamepad.h）。
+    return (GetAsyncKeyState(key) & 0x8000) != 0 || Gamepad::HeldAs(key);
 }
 class Input
 {
@@ -60,12 +62,6 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
         if (!window)
             // 処理の失敗を例外として通知し、通常の処理を中断する。
             throw std::runtime_error("Window creation failed");
-        if (!capture && !StartScreen::Show(window, showCommand))
-        {
-            // ウィンドウを破棄して終了メッセージを発生させる。
-            DestroyWindow(window);
-            return 0;
-        }
         Apparition apparition;
         Stage stage;
         BuildingSystems building;
@@ -84,7 +80,11 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
         int camera = 0, encounters = 0, previousSound = -1;
         bool assault = false;
         float hauntingSound = 0;
-        float ghostLife = 0, stun = 0, flashCooldown = 0, contactCooldown = 0, nextGhost = 185, ambient = 18,
+        float presenceDim = 0; // 物音と同期する短い照明の揺らぎ 秒単位
+        float scareTimer = -1, nextScare = 0; // ジャンプスケアの経過秒（負なら停止中）と次に起こす時刻
+        float monitorScareWait = 0; // 監視カメラ中のジャンプスケアまでの残り秒
+        float endingTimer = -1; // 異変を残したまま朝を迎えた時の最後の演出の経過秒（負なら未開始）
+        float ghostLife = 0, stun = 0, flashCooldown = 0, contactCooldown = 0, nextGhost = 185, ambient = TensionSettings::AmbientFirst,
             breath = 0, step = 0, repair = 0, animationTick = 0, doorPulse = 5;
         auto reset = [&] {
             // 状態を開始時の値へ戻す。
@@ -110,10 +110,15 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
             monitor = hidden = ghostActive = ghostSeen = false;
             assault = false;
             hauntingSound = 0;
+            presenceDim = 0;
+            scareTimer = -1;
+            endingTimer = -1;
+            monitorScareWait = TensionSettings::MonitorScareWait + static_cast<float>(random() % (TensionSettings::MonitorScareRandom + 1));
+            nextScare = NightShift::GameSeconds(TensionSettings::JumpScareFirstMinutes + static_cast<float>(random() % 61));
             encounters = 0;
             ghostLife = stun = flashCooldown = contactCooldown = repair = step = 0;
             nextGhost = 185;
-            ambient = 18;
+            ambient = TensionSettings::AmbientFirst;
             flashlight = true;
         };
         reset();
@@ -130,8 +135,21 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
         // 使用するリソースや初期状態を準備する。
         hud.Initialize(renderer.Device());
         AudioSystem audio;
+        if (!capture && !StartScreen::Show(window, showCommand, renderer))
+        {
+            DestroyWindow(window);
+            return 0;
+        }
         Input input;
         POINT previousMouse{};
+        // ジャンプスケアを始める。悲鳴・振動・恐怖度の上昇をまとめて行い、次の時刻をランダムに決める
+        auto startScare = [&] {
+            scareTimer = 0;
+            audio.Play(AudioSystem::Cue::Scream, eye, eye, yaw);
+            Gamepad::Rumble(1.0f, 1.0f, .7f);
+            night.AddFear(TensionSettings::JumpScareFear);
+            nextScare = night.elapsed + NightShift::GameSeconds(TensionSettings::JumpScareGapMinutes + static_cast<float>(random() % 61));
+        };
         auto draw = [&](const std::wstring &prompt) {
             // 今回の処理や画面の開始準備をする。
             panel.Begin();
@@ -152,10 +170,38 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
                 anomalies.PowerOut() ? flickerLight : 1;
             // renderer.roomLightを、右辺の値で乗算する。
             renderer.roomLight *= panel.brightness;
+            // 安全地帯の外だけ短く暗くなる 人影が現れた後は明るさを戻し視認させる
+            if (presenceDim > 0 && !BuildingSystems::InSecurityRoom(viewEye))
+                renderer.roomLight *= .65f;
             renderer.fogDistance = BuildingSystems::InSecurityRoom(viewEye) ? 30.f : panel.fogDistance;
             renderer.exposure = panel.exposure;
+            // ポストエフェクトの設定。強さは開発用調整パネル（F1）で変更・比較できる。
+            renderer.post.enabled = panel.postEffects;
+            renderer.post.vignette = panel.vignette;
+            renderer.post.grain = panel.filmGrain;
+            renderer.post.aberration = panel.chromaticAberration;
+            renderer.post.distortion = panel.fearDistortion;
+            renderer.post.fear = night.fear / 100.0f;
+            renderer.post.camera = monitor ? panel.cameraEffect : 0.0f;
+            renderer.post.scare = scareTimer >= 0 ? scareTimer / TensionSettings::JumpScareSeconds : -1.0f;
             // 現在の状態を画面に描く。
-            renderer.Draw(viewEye, viewYaw + shake, viewPitch, flashlight && !monitor);
+            bool torch = flashlight && !monitor;
+            // 最後の演出：停電で真っ暗になり、明滅するライトの中を幽霊が正面から近づいてくる
+            if (endingTimer >= 0)
+            {
+                const float t = endingTimer;
+                renderer.roomLight = t < 1.6f ? (std::fmod(t * 7.3f, 1.0f) < .35f ? .5f : .03f) * (1 - t / 1.6f) : .02f;
+                torch = (t < 1.6f || std::fmod(t * 9.1f, 1.0f) < .7f) && t < TensionSettings::EndingScareAt + .2f;
+                renderer.post.fear = 1.0f;
+            }
+            renderer.Draw(viewEye, viewYaw + shake, viewPitch, torch);
+            if (endingTimer >= TensionSettings::EndingGhostAt && endingTimer < TensionSettings::EndingScareAt)
+            {
+                // 4.5m先から1.2m先まで、少しずつ近づく
+                float k = (endingTimer - TensionSettings::EndingGhostAt) / (TensionSettings::EndingScareAt - TensionSettings::EndingGhostAt);
+                float d = 4.5f - 3.3f * k;
+                renderer.DrawEnemy({viewEye.x + std::sin(viewYaw) * d, 0, viewEye.z + std::cos(viewYaw) * d}, viewYaw + 3.14159f);
+            }
             if (ghostActive)
                 // 人影の頂点を指定位置と向きで描く。
                 renderer.DrawEnemy(ghost.position, ghost.yaw);
@@ -175,10 +221,12 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
                 renderer.DrawEnemy(
                     {viewEye.x + std::sin(viewYaw) * 3, 0, viewEye.z + std::cos(viewYaw) * 3},
                     viewYaw + 3.14f);
+            // 3Dの描画はここまで。画面全体に効果をかけてから、HUDと文字を上に重ねる。
+            renderer.PostProcess();
             std::wostringstream top;
             if (monitor)
                 top << L"CAM 0" << camera + 1 << L" / " << building.cameras[camera].name
-                    << L"    左右キーで切替 / Eで戻る";
+                    << L"    左右キーで切替 / Eで戻る" << L"  （パッド 十字・LB/RB で切替 / Aで戻る）";
             // 点検プレートは近づいた時だけ位置を案内する
             if (!monitor && !night.Finished()) for (int i = 0; i < 3; ++i) {
                 DirectX::XMFLOAT2 label;
@@ -199,13 +247,13 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
             }
             std::wstring center;
             if (night.Won())
-                center = L"勤務終了  AM 6:00\n生存成功\n\nR：再挑戦   T：タイトル";
+                center = L"勤務終了  AM 6:00\n生存成功\n\nR：再挑戦   T：タイトル\n（パッド  A：再挑戦   Y：タイトル）";
             // 前の条件が不成立の場合に、次の条件を確認する。
-            else if (night.Failed())
-                center = night.attacked ? L"GAME OVER\n\nR：再挑戦   T：タイトル" : L"勤務終了\n点検報告が未完了\n\nR：再挑戦   T：タイトル";
+            else if (night.Failed() && !(endingTimer >= 0 && endingTimer < TensionSettings::EndingSeconds))
+                center = night.attacked ? L"GAME OVER\n\nR：再挑戦   T：タイトル\n（パッド  A：再挑戦   Y：タイトル）" : L"勤務終了\n点検報告が未完了\n\nR：再挑戦   T：タイトル\n（パッド  A：再挑戦   Y：タイトル）";
             // 前の条件が不成立の場合に、次の条件を確認する。
             else if (night.paused)
-                center = L"一時停止\nEsc：再開\nT：タイトル   Q：終了";
+                center = L"一時停止\nEsc：再開\nT：タイトル   Q：終了\n（パッド  Start：再開   Y：タイトル   Back：終了）";
             // 前の条件が不成立の場合に、次の条件を確認する。
             else if (monitor && anomalies.CameraFault() && static_cast<int>(night.elapsed) % 6 < 2)
                 center = L"映像障害\n現場で通信装置を調査してください";
@@ -213,6 +261,8 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
                 center = duty.Journal(anomalies.ActiveCount(), night.dutyFiled);
             std::wstring bottom = prompt;
             if (night.paused) center += L"\nWASD 移動 / 右ドラッグ 視点 / F ライト\nShift 走る / Tab 巡回記録 / G 端末で報告";
+            // コントローラーの操作説明を追加で表示する。
+            if (night.paused) center += L"\n\nコントローラー\n左スティック 移動 / 右スティック 視点 / LB 走る / B しゃがむ\nA 調べる・長押しで点検 / X ライト / RT ひるませる / Y 巡回記録 / Back 報告";
             hud.Draw(renderer.Context(), top.str(), bottom, center, night.fear, monitor, night.elapsed, repair);
             panel.Draw(anomalies, night);
         };
@@ -269,27 +319,50 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
             probe.Reset(1);
             DirectX::XMFLOAT3 corridor{15.75f, 1.65f, 16};
             // 経過時間を使って状態を1フレーム分進める。
-            probe.Update(stage, 269, 0, .05f, corridor, 0, 0, true);
+            probe.Update(stage, TensionSettings::ApparitionStart - 1, 0, .05f, corridor, 0, 0, true);
             if (probe.Visible())
                 // 処理の失敗を例外として通知し、通常の処理を中断する。
-                throw std::runtime_error("Apparition before 4:30");
+                throw std::runtime_error("Apparition before opening grace");
             // 経過時間を使って状態を1フレーム分進める。
-            probe.Update(stage, 270, 0, .05f, corridor, 0, 0, true);
-            probe.Update(stage, 277, 0, .05f, corridor, 0, 0, true);
+            probe.Update(stage, TensionSettings::ApparitionStart, 0, .05f, corridor, 0, 0, true);
+            probe.Update(stage, TensionSettings::ApparitionStart + 7, 0, .05f, corridor, 0, 0, true);
             if (!probe.Visible() || std::abs(probe.position.x - corridor.x) > 2.f)
                 // 処理の失敗を例外として通知し、通常の処理を中断する。
                 throw std::runtime_error("Forward apparition missing");
             auto fixedPoint = probe.position;
             // 経過時間を使って状態を1フレーム分進める。
-            probe.Update(stage, 277.1f, 0, .1f, corridor, 1, 0, true);
+            probe.Update(stage, TensionSettings::ApparitionStart + 7.1f, 0, .1f, corridor, 1, 0, true);
             if (probe.position.x != fixedPoint.x || probe.position.z != fixedPoint.z)
                 // 処理の失敗を例外として通知し、通常の処理を中断する。
                 throw std::runtime_error("Apparition follows view");
             // 経過時間を使って状態を1フレーム分進める。
-            probe.Update(stage, 279, 0, 2, corridor, 0, 0, true);
+            probe.Update(stage, TensionSettings::ApparitionStart + 9, 0, 2, corridor, 0, 0, true);
             if (probe.Visible()) throw std::runtime_error("Apparition lifetime");
-            probe.Update(stage,280,90,.05f,corridor,0,0,true);
+            probe.Update(stage, TensionSettings::ApparitionStart + 10, 90, .05f, corridor, 0, 0, true);
             if (probe.Visible()) throw std::runtime_error("High fear bypassed apparition cooldown");
+            probe.Update(stage, 100, 90, .05f, corridor, 0, 0, false);
+            if (probe.Visible()) throw std::runtime_error("Disabled apparition remained visible");
+            // 5分の巡回を模擬し 単発で終わらず間隔を空けて再発することを確認する
+            probe.Reset(9);
+            int sightings = 0; float lastSighting = -100;
+            for (float t = 0; t < 300; t += .1f)
+            {
+                bool before = probe.Visible();
+                probe.Update(stage, t, 0, .1f, corridor, 0, 0, true);
+                if (!before && probe.Visible())
+                {
+                    if (t - lastSighting < TensionSettings::ApparitionInterval)
+                        throw std::runtime_error("Apparition repeated too soon");
+                    lastSighting = t; ++sightings;
+                    if (BuildingSystems::InSecurityRoom(probe.position))
+                        throw std::runtime_error("Apparition entered safe room");
+                }
+            }
+            // 間隔の設定から、5分間で出るべき回数の範囲を求める
+            const int fewest = static_cast<int>(300 / (TensionSettings::ApparitionInterval + TensionSettings::ApparitionJitter + 2));
+            const int most = static_cast<int>(300 / TensionSettings::ApparitionInterval) + 1;
+            if (sightings < fewest || sightings > most)
+                throw std::runtime_error("Apparition pacing check failed");
             // 設定が実際の発生数へ反映されることを検証する。
             {
                 Stage testStage;
@@ -298,7 +371,7 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
                 std::mt19937 seed(3);
                 // 初期配置や経路など、後から利用するデータを構築する。
                 testEvents.Build(testStage, seed);
-                testNight.elapsed = 240;
+                testNight.elapsed = NightShift::Duration * 2 / 3;
                 testEvents.enabledTypes = 0;
                 // 経過時間を使って状態を1フレーム分進める。
                 testEvents.Update(testStage, testNight, {-100, 0, -100});
@@ -361,7 +434,7 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
                         { events.Resolve(testStage, shift, e); }
                     if (events.ActiveCount() == 0) shift.dutyFiled = true;
                 }
-                if (!shift.Won() || shift.resolved < 4 || shift.resolved > 7)
+                if (!shift.Won() || shift.resolved < 2 || shift.resolved > 7)
                     // 処理の失敗を例外として通知し、通常の処理を中断する。
                     throw std::runtime_error("Full shift event resolution failed");
                 NightShift idle;
@@ -402,20 +475,25 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
             repair = 1; draw(L"E長押し：点検"); renderer.SavePreview("repair-preview.bmp"); repair = 0;
             auto savedEye = eye; eye = {15.75f,1.65f,20}; yaw = 0;
             draw(L"E長押し：中央廊下の施錠確認"); renderer.SavePreview("patrol-preview.bmp"); eye = savedEye;
-            StartScreen::ValidateAndCapture(window);
+            StartScreen::ValidateAndCapture(window, renderer);
             for (float x : {14.2f, 15.2f, 17.9f})
                 if (stage.CanStand(x, 10.5f))
                     // 処理の失敗を例外として通知し、通常の処理を中断する。
                     throw std::runtime_error("Security room wall gap");
             eye = {15.75f, 1.65f, 16};
             yaw = 0;
-            night.elapsed = 270;
+            night.elapsed = NightShift::GameSeconds(270); // AM 4:30
             // 経過時間を使って状態を1フレーム分進める。
-            apparition.Update(stage, 270, 0, .05f, eye, yaw, 0, true);
-            apparition.Update(stage, 277, 0, .05f, eye, yaw, 0, true);
+            apparition.Update(stage, night.elapsed, 0, .05f, eye, yaw, 0, true);
+            apparition.Update(stage, night.elapsed + 7, 0, .05f, eye, yaw, 0, true);
             draw(L"AM 4:30 視線の先に現れる人影");
             // 描画結果をBMP画像として保存し、見た目を確認できるようにする。
             renderer.SavePreview("v42-apparition.bmp");
+            // ジャンプスケアの途中の1枚を保存する
+            scareTimer = TensionSettings::JumpScareSeconds * .55f;
+            draw(L"");
+            renderer.SavePreview("v44-jumpscare.bmp");
+            scareTimer = -1;
             // 状態を開始時の値へ戻す。
             apparition.Reset(19);
             night.elapsed = 0;
@@ -447,12 +525,12 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
             // 描画結果をBMP画像として保存し、見た目を確認できるようにする。
             renderer.SavePreview("v41-fear80.bmp");
             night.fear = 0;
-            night.elapsed = 360;
+            night.elapsed = NightShift::Duration;
             night.dutyFiled = true;
             draw(L"");
             // 描画結果をBMP画像として保存し、見た目を確認できるようにする。
             renderer.SavePreview("v4-clear.bmp");
-            night.elapsed = 200;
+            night.elapsed = NightShift::Duration;
             night.fear = 100;
             night.attacked = true;
             draw(L"");
@@ -502,6 +580,8 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
                 renderer.Resize(state.width, state.height);
                 state.resized = false;
             }
+            // コントローラーの状態を1フレームに1回読み込む。以降の Held / Press はこの状態を使う。
+            Gamepad::Poll();
             bool active = GetForegroundWindow() == window;
             bool escape = input.Press(VK_ESCAPE, active), use = input.Press('E', active),
                 restart = input.Press('R', active), title = input.Press('T', active),
@@ -509,11 +589,25 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
             bool report = input.Press('G', active);
             bool light = input.Press('F', active), left = input.Press(VK_LEFT, active),
                 right = input.Press(VK_RIGHT, active), click = input.Press(VK_LBUTTON, active);
+            // コントローラー：RTでライトを向けて幽霊をひるませる（左クリックと同じ効果）。
+            // 監視カメラ中のクリックはマウス位置で左右を決めるため、RTはclickとは別に扱う。
+            bool padFlash = active && Gamepad::Pressed(Gamepad::RT);
+            // コントローラー：監視カメラ中は十字キーに加え、左スティック左右・LB/RBでも切り替える。
+            if (active && monitor)
+            {
+                left = left || Gamepad::Pressed(Gamepad::StickLeft | Gamepad::LB);
+                right = right || Gamepad::Pressed(Gamepad::StickRight | Gamepad::RB);
+            }
+            // 最後の演出中は再挑戦・タイトル・終了を受け付けない
+            if (endingTimer >= 0 && endingTimer < TensionSettings::EndingSeconds)
+                restart = title = quit = false;
             if (escape && !night.Finished())
             {
                 night.paused = !night.paused;
                 // 再生中の音を停止する。
                 audio.Stop();
+                // 一時停止中にコントローラーの振動が続かないよう止める。
+                Gamepad::StopRumble();
                 looking = false;
             }
             if ((night.Finished() || night.paused) && quit)
@@ -534,7 +628,7 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
             {
                 // 再生中の音を停止する。
                 audio.Stop();
-                if (!StartScreen::Show(window, showCommand))
+                if (!StartScreen::Show(window, showCommand, renderer))
                 {
                     // ウィンドウを破棄して終了メッセージを発生させる。
                     DestroyWindow(window);
@@ -555,6 +649,7 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
                 if (panel.visible)
                 {
                     use = left = right = click = report = false;
+                    padFlash = false;
                 }
                 safeRoom = BuildingSystems::InSecurityRoom(eye);
                 if (safeRoom)
@@ -605,6 +700,12 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
                         previousMouse = center;
                     }
                     looking = drag;
+                    // コントローラー：右スティックで視点を回す（右ドラッグと同じ向きの変化）。
+                    if (!panel.visible)
+                    {
+                        yaw += Gamepad::RightX() * Gamepad::LookSpeedX * dt;
+                        pitch = std::clamp(pitch + Gamepad::RightY() * Gamepad::LookSpeedY * dt, -1.35f, 1.35f);
+                    }
                     auto before = eye;
                     if (!hidden && !panel.visible)
                         PlayerController::Move(stage, eye, yaw, dt * (Held(VK_CONTROL) ? .5f : 1));
@@ -716,6 +817,22 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
                 // 直前の条件が成立しなかった場合の処理を行う。
                 else
                     repair = 0;
+                // ジャンプスケア：起こす時刻はランダムに決め、予測されないようにする
+                // 安全な監視室・監視カメラ中・隠れている間は起こさない
+                if (scareTimer < 0 && !panel.visible && !monitor && !hidden && !BuildingSystems::InSecurityRoom(eye) &&
+                    night.elapsed >= nextScare && !night.Finished())
+                    startScare();
+                // 監視カメラのジャンプスケア：恐怖度70%超かつAM 3:00以降、カメラ映像を見ている間にランダムで起こす
+                if (monitor && scareTimer < 0 && !panel.visible && night.fear > TensionSettings::MonitorScareFear &&
+                    night.elapsed >= NightShift::GameSeconds(TensionSettings::MonitorScareFromMinutes))
+                {
+                    monitorScareWait -= dt;
+                    if (monitorScareWait <= 0)
+                    {
+                        startScare();
+                        monitorScareWait = TensionSettings::MonitorScareWait + static_cast<float>(random() % (TensionSettings::MonitorScareRandom + 1));
+                    }
+                }
                 bool wasVisible = apparition.Visible();
                 // 経過時間を使って状態を1フレーム分進める。
                 apparition.Update(
@@ -723,8 +840,13 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
                     !monitor && !hidden && !BuildingSystems::InSecurityRoom(eye));
                 // 人影が現れた瞬間に一度だけ加算。毎フレーム重複して増やさない。
                 if (!wasVisible && apparition.Visible())
-                    // 恐怖度を増減し、0〜100に収める。
-                    night.AddFear(8);
+                {
+                    // 見逃しにくいよう出現位置から短い音を鳴らす 頻度増加分だけ恐怖加算を抑える
+                    audio.Play(AudioSystem::Cue::Presence, apparition.position, eye, yaw);
+                    // コントローラー：人影の出現を弱い振動でも知らせる。
+                    Gamepad::Rumble(.25f, .15f, .25f);
+                    night.AddFear(3);
+                }
                 safeRoom = BuildingSystems::InSecurityRoom(eye);
                 if (safeRoom)
                 {
@@ -776,23 +898,25 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
                         audio.Play(AudioSystem::Cue::Repair, building.doors[nearest].closed, eye, yaw);
                     }
                 }
-                // 小さな物音は同じ音を連続させず、無音の抽選も含む。
-                // ambientを、右辺の値だけ減らす。
+                // 聞こえない遠方を抽選せず 3〜5m先の空間から気配を鳴らす
+                // 修理タスクは増やさないため 監視室へ帰る余裕は維持できる
+                presenceDim = std::max(0.f, presenceDim - dt);
                 ambient -= dt;
                 if (ambient <= 0)
                 {
-                    ambient = 15 + static_cast<float>(random() % 16);
-                    int sound = static_cast<int>(random() % 4);
-                    if (sound == previousSound)
-                        sound = (sound + 1) % 4;
-                    previousSound = sound;
-                    if (random() % 4 != 0)
+                    ambient = TensionSettings::AmbientInterval + static_cast<float>(random() % 8);
+                    if (!safeRoom && !monitor && !ghostActive && !apparition.Visible())
                     {
-                        auto source = EnemyController::PatrolPoints[random() % 9];
-                        // 指定した効果音を位置と音量条件に合わせて再生する。
-                        audio.Play(static_cast<AudioSystem::Cue>(sound), source, eye, yaw,
-                                   // 始点と終点の間を遮る壁・家具があるか調べる。
-                                   !ClearSight(stage, eye, {source.x, 1.65f, source.z}));
+                        float angle = yaw + (random() % 2 ? 1.4f : -1.4f);
+                        float distance = 3.f + float(random() % 3);
+                        DirectX::XMFLOAT3 source{eye.x + std::sin(angle)*distance, eye.y,
+                                                eye.z + std::cos(angle)*distance};
+                        int sound = static_cast<int>(random() % 2);
+                        if (sound == previousSound) sound = 1 - sound;
+                        previousSound = sound;
+                        audio.Play(sound == 0 ? AudioSystem::Cue::Footstep : AudioSystem::Cue::Presence,
+                                   source, eye, yaw, !ClearSight(stage, eye, source));
+                        presenceDim = .3f; // 激しい連続点滅にせず 一度だけ照度を落とす
                     }
                 }
                 flashCooldown = std::max(0.0f, flashCooldown - dt);
@@ -848,7 +972,7 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
                         night.AddFear(15);
                         ghostSeen = true;
                     }
-                    if (click && !monitor && flashlight && flashCooldown <= 0 && distance < 8 &&
+                    if ((click || padFlash) && !monitor && flashlight && flashCooldown <= 0 && distance < 8 &&
                         alignment > .85f && sight)
                     {
                         stun = 2;
@@ -878,6 +1002,10 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
                                 // 恐怖度を増減し、0〜100に収める。
                                 night.AddFear(35);
                             contactCooldown = 5;
+                            // コントローラー：幽霊に触れられた瞬間に強く振動させる。
+                            Gamepad::Rumble(1.0f, .8f, .6f);
+                            // 触れられた瞬間も幽霊の顔を見せる
+                            startScare();
                             stun = 1.5f;
                         }
                     }
@@ -948,8 +1076,58 @@ int RunGame(HINSTANCE instance, PWSTR command, int showCommand)
             else
             {
                 looking = false;
-                // 再生中の音を停止する。
+                // ジャンプスケアと最後の演出の音・振動は途中で切らない
+                if (scareTimer < 0 && (endingTimer < 0 || endingTimer >= TensionSettings::EndingSeconds))
+                {
+                    // 再生中の音を停止する。
+                    audio.Stop();
+                    // 一時停止・結果画面ではコントローラーの振動を止める。
+                    Gamepad::StopRumble();
+                }
+            }
+            // 開発用調整画面（F1）の「最後の演出を試す」：報告していない状態で朝6時にする
+            if (panel.requestEnding)
+            {
+                panel.requestEnding = false;
+                if (!night.Finished())
+                {
+                    night.dutyFiled = false;
+                    night.elapsed = NightShift::Duration;
+                    panel.visible = false;
+                }
+            }
+            // 異変を修正できないまま朝6時を迎えた（襲撃での敗北は除く）：最後の演出を始める
+            if (endingTimer < 0 && night.Failed() && !night.attacked)
+            {
+                endingTimer = 0;
+                monitor = false;
+                scareTimer = -1;
+                night.fear = 100;
                 audio.Stop();
+                Gamepad::Rumble(.4f, .2f, 1.2f);
+            }
+            if (endingTimer >= 0 && endingTimer < TensionSettings::EndingSeconds)
+            {
+                const float before = endingTimer;
+                endingTimer = std::min(TensionSettings::EndingSeconds, endingTimer + dt);
+                // 幽霊が現れる瞬間に、正面から息遣いを鳴らす
+                if (before < TensionSettings::EndingGhostAt && endingTimer >= TensionSettings::EndingGhostAt)
+                    audio.Play(AudioSystem::Cue::Presence, {eye.x + std::sin(yaw) * 3, eye.y, eye.z + std::cos(yaw) * 3}, eye, yaw);
+                if (before < TensionSettings::EndingScareAt && endingTimer >= TensionSettings::EndingScareAt)
+                    startScare();
+            }
+            // ジャンプスケアの進行。一時停止したら消す
+            if (scareTimer >= 0)
+            {
+                scareTimer = night.paused ? -1.0f : scareTimer + dt;
+                if (scareTimer > TensionSettings::JumpScareSeconds)
+                    scareTimer = -1;
+            }
+            // 開発用調整画面（F1）の「ジャンプスケアを試す」
+            if (panel.requestScare)
+            {
+                panel.requestScare = false;
+                startScare();
             }
             draw(prompt);
             // 描画した画像をウィンドウへ表示する。

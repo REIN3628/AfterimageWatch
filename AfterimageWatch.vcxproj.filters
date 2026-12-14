@@ -133,7 +133,11 @@
     <ClInclude Include="Graphics\StageShader.h">
       <Filter>Graphics</Filter>
     </ClInclude>
+    <ClInclude Include="Graphics\PostShader.h">
+      <Filter>Graphics</Filter>
+    </ClInclude>
     <ClInclude Include="MissionChecks.h" />
+    <ClInclude Include="Input\Gamepad.h" />
     <ClInclude Include="Player\PlayerController.h">
       <Filter>Player</Filter>
     </ClInclude>

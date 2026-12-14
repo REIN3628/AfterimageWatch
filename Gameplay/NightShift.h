@@ -8,7 +8,7 @@
 class NightShift
 {
   public:
-    static constexpr float Duration = 360;
+    static constexpr float Duration = 180;
     float elapsed = 0, fear = 0, abnormal = 0;
     // 探索中に増える恐怖度（1秒あたり）。調整画面からも変更できる。
     float explorationFear = .12f;
@@ -53,9 +53,13 @@ class NightShift
         AddFear(-5);
         abnormal = std::max(0.0f, abnormal - 20);
     }
+    // ゲーム内の時刻はAM 0:00〜6:00（360分）。勤務時間（Duration）を変えても朝6時で終わるよう換算する。
+    static constexpr float GameMinutes(float seconds) { return seconds * 360.0f / Duration; }
+    // ゲーム内の時刻（分）から現実の秒へ換算する。例：AM 0:15 → GameSeconds(15)
+    static constexpr float GameSeconds(float minutes) { return minutes * Duration / 360.0f; }
     std::wstring Clock() const
     {
-        int minute = static_cast<int>(elapsed);
+        int minute = static_cast<int>(GameMinutes(elapsed));
         wchar_t text[32];
         swprintf_s(text, L"AM %d:%02d", minute / 60, minute % 60);
         return text;

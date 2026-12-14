@@ -1,208 +1,79 @@
-﻿// 【このファイルの役割】画面表示と開発用調整。
+﻿// タイトル専用の3D監視映像 入力 ノイズ演出 自作PCM音を管理する
 #include "StartScreen.h"
-#include <algorithm>
-#include <fstream>
-#include <stdexcept>
-#include <vector>
-// ビルド時に必要なライブラリをリンカーへ指定する。
-#pragma comment(lib, "gdi32.lib")
+#include "../Graphics/StageRenderer.h"
+#include "../Input/Gamepad.h"
+#include "../ThirdParty/imgui/imgui.h"
+#include "../ThirdParty/imgui/imgui_impl_dx11.h"
+#include "../ThirdParty/imgui/imgui_impl_win32.h"
+#include <xaudio2.h>
+#include <chrono>
+#include <random>
+#include <cmath>
+#pragma comment(lib, "xaudio2.lib")
 namespace
 {
-constexpr int Width = 1280, Height = 720;
-constexpr wchar_t Property[] = L"AfterimageWatch.StartScreen";
-const RECT Buttons[2] = {{90, 553, 440, 615}, {462, 553, 650, 615}};
+// 初心者向け調整場所 単位は秒 大きくすると演出が長くなる
+constexpr float CutSeconds = .85f;
+constexpr float GhostFirstSeconds = 4.5f;
+constexpr wchar_t Property[] = L"AfterimageWatch.Title";
+
+// 0から1への変化を曲線にする 映像を切る黒帯が滑らかに閉じる
+float Smooth(float value)
+{
+    value = std::clamp(value, 0.f, 1.f);
+    return value * value * (3.f - 2.f * value);
+}
 struct State
 {
     WNDPROC previous = nullptr;
-    int selected = 0, result = 0;
+    int selected = 0, result = 0; // 0=選択中 1=開始要求 2=終了要求
+    float cut = -1;              // 負数は通常表示 0以上は切断演出の経過秒
 };
-// 文字と色はここで変更。ゲーム描画とは独立した開始画面専用の処理。
-void Fill(HDC dc, RECT rect, COLORREF color)
-{
-    HBRUSH brush = CreateSolidBrush(color);
-    FillRect(dc, &rect, brush);
-    DeleteObject(brush);
-}
-void Text(HDC dc, const wchar_t *text, RECT rect, int size, COLORREF color, bool bold = false)
-{
-    // Windowsで使う文字の書体・大きさを指定する。
-    HFONT font =
-        CreateFontW(-size, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH,
-                    L"Yu Gothic UI");
-    auto old = SelectObject(dc, font);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, color);
-    // 日本語文字列を指定の矩形内に描く。
-    DrawTextW(dc, text, -1, &rect, DT_LEFT | DT_TOP | DT_NOPREFIX);
-    SelectObject(dc, old);
-    DeleteObject(font);
-}
-void Draw(HDC dc, int selected)
-{
-    Fill(dc, {0, 0, Width, Height}, RGB(9, 15, 20));
-    // 右側の廊下の輪郭は図形で描く。外部画像やフォントファイルは不要。
-    HPEN pen = CreatePen(PS_SOLID, 2, RGB(26, 48, 54));
-    auto oldPen = SelectObject(dc, pen);
-    for (int i = 0; i < 6; ++i)
-    {
-        int x = 820 + i * 32, y = 100 + i * 35;
-        MoveToEx(dc, x, y, nullptr);
-        LineTo(dc, 1210 - i * 20, y);
-        LineTo(dc, 1210 - i * 20, 650 - i * 38);
-        MoveToEx(dc, x, y, nullptr);
-        LineTo(dc, x, 650 - i * 38);
-    }
-    // 右側の監視映像風パネルだけに走査線を入れ 文字の可読性を保つ
-    for (int y = 102; y < 648; y += 7) { MoveToEx(dc, 822, y, nullptr); LineTo(dc, 1208, y); }
-    SelectObject(dc, oldPen);
-    DeleteObject(pen);
-    Fill(dc, {90, 67, 150, 71}, RGB(100, 205, 190));
-    Text(dc, L"AFTERIMAGE WATCH", {90, 85, 780, 122}, 22, RGB(100, 205, 190), true);
-    Text(dc, L"残像監視室", {85, 125, 830, 205}, 64, RGB(233, 240, 239), true);
-    Text(dc, L"監視を続けるか。異変を調べに行くか。", {90, 217, 880, 255}, 28, RGB(178, 196, 198));
-    Text(dc, L"目的", {90, 282, 210, 320}, 24, RGB(100, 205, 190), true);
-    Text(dc, L"3か所を点検し異変に対処 端末で報告してAM 6:00まで生き延びる", {90, 322, 1100, 357}, 25,
-         RGB(233, 240, 239));
-    Text(dc, L"操作", {90, 380, 210, 416}, 24, RGB(100, 205, 190), true);
-    Text(dc, L"WASD：移動    Shift：ダッシュ    右ドラッグ：視点操作", {90, 420, 1140, 453}, 24,
-         RGB(210, 221, 222));
-    Text(dc, L"E：点検・扉・端末   G：端末で報告   Tab：巡回記録   Esc：ポーズ", {90, 458, 1190, 493}, 24,
-         RGB(210, 221, 222));
-    Text(dc, L"時計は監視室で確認  F：ライト  左クリック：幽霊をひるませる",
-         {90, 505, 1220, 535}, 20, RGB(165, 184, 187));
-    for (int i = 0; i < 2; ++i)
-    {
-        Fill(dc, Buttons[i], i == selected ? RGB(100, 205, 190) : RGB(29, 44, 50));
-        RECT text = Buttons[i];
-        // text.leftを、右辺の値だけ増やす。
-        text.left += 24;
-        // text.topを、右辺の値だけ増やす。
-        text.top += 13;
-        Text(dc, i == 0 ? L"ゲーム開始  /  ENTER" : L"終了", text, 26,
-             i == selected ? RGB(9, 23, 25) : RGB(210, 221, 222), true);
-    }
-    Text(dc, L"左右キー・Tabで選択 ／ Enterで決定 ／ マウスでも選択できます", {90, 633, 1180, 660}, 19,
-         RGB(165, 184, 187));
-    // Text(dc,L"音が接近の手掛かりになります。ヘッドホン推奨。",{90,674,1150,701},19,RGB(100,205,190));
-}
-struct Layout
-{
-    float scale;
-    // X方向の座標または番号を用意する。後続の処理でこの値を利用する。
-    int x, y;
-};
-Layout GetLayout(HWND window)
-{
-    RECT r{};
-    // ウィンドウの描画可能な内側の大きさを取得する。
-    GetClientRect(window, &r);
-    float scale = std::max(.001f, std::min(r.right / float(Width), r.bottom / float(Height)));
-    return {scale, int((r.right - Width * scale) / 2), int((r.bottom - Height * scale) / 2)};
-}
 int Hit(HWND window, LPARAM value)
 {
-    auto l = GetLayout(window);
-    POINT p{LONG((short(LOWORD(value)) - l.x) / l.scale), LONG((short(HIWORD(value)) - l.y) / l.scale)};
-    for (int i = 0; i < 2; ++i)
-        if (PtInRect(&Buttons[i], p))
-            return i;
+    RECT r{}; GetClientRect(window, &r);
+    const float x = float(short(LOWORD(value))) / std::max(1L, r.right);
+    const float y = float(short(HIWORD(value))) / std::max(1L, r.bottom);
+    if (y < .76f || y > .84f) return -1;
+    if (x >= .07f && x <= .32f) return 0;
+    if (x >= .35f && x <= .49f) return 1;
     return -1;
 }
-void Paint(HWND window, State &state)
+LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM key, LPARAM param)
 {
-    PAINTSTRUCT ps{};
-    HDC dc = BeginPaint(window, &ps);
-    HDC buffer = CreateCompatibleDC(dc);
-    HBITMAP bitmap = CreateCompatibleBitmap(dc, Width, Height);
-    auto old = SelectObject(buffer, bitmap);
-    // 現在の状態を画面に描く。
-    Draw(buffer, state.selected);
-    RECT client{};
-    // ウィンドウの描画可能な内側の大きさを取得する。
-    GetClientRect(window, &client);
-    Fill(dc, client, RGB(9, 15, 20));
-    auto l = GetLayout(window);
-    SetStretchBltMode(dc, HALFTONE);
-    SetBrushOrgEx(dc, 0, 0, nullptr);
-    StretchBlt(dc, l.x, l.y, int(Width * l.scale), int(Height * l.scale), buffer, 0, 0, Width, Height,
-               SRCCOPY);
-    SelectObject(buffer, old);
-    DeleteObject(bitmap);
-    DeleteDC(buffer);
-    EndPaint(window, &ps);
-}
-LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
-{
-    auto *s = static_cast<State *>(GetPropW(window, Property));
-    if (!s)
-        return DefWindowProcW(window, message, wParam, lParam);
-    // 値に応じてcaseに書かれた処理へ分岐する。
-    switch (message)
+    auto* s = static_cast<State*>(GetPropW(window, Property));
+    if (!s) return DefWindowProcW(window, message, key, param);
+    if (message == WM_CLOSE) { s->result = 2; return 0; }
+    if (message == WM_KEYDOWN)
     {
-    // 受け取った値が WM_PAINT のときに実行する。
-    case WM_PAINT:
-        Paint(window, *s);
-        return 0;
-    // 受け取った値が WM_ERASEBKGND のときに実行する。
-    case WM_ERASEBKGND:
-        return 1;
-    // 受け取った値が WM_SIZE のときに実行する。
-    case WM_SIZE:
-        InvalidateRect(window, nullptr, FALSE);
-        break; // 元のWM_SIZEにも渡し、サイズを更新。
-    // 受け取った値が WM_KEYDOWN のときに実行する。
-    case WM_KEYDOWN:
-        if (lParam & (1LL << 30))
-            return 0; // 長押しによる連続入力を抑える。
-        if (wParam == VK_ESCAPE)
-            s->result = 2;
-        // 前の条件が不成立の場合に、次の条件を確認する。
-        else if (wParam == VK_RETURN)
-            s->result = s->selected + 1;
-        // 前の条件が不成立の場合に、次の条件を確認する。
-        else if (wParam == VK_TAB || wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_UP ||
-                 wParam == VK_DOWN)
-        {
+        if (param & (1LL << 30)) return 0; // 長押しで開始を繰り返さない
+        if (key == VK_ESCAPE) s->result = 2;
+        if (s->cut >= 0) return 0; // 切断中は選択を固定する
+        if (key == VK_RETURN) s->result = s->selected + 1;
+        if (key == VK_TAB || key == VK_LEFT || key == VK_RIGHT || key == VK_UP || key == VK_DOWN)
             s->selected = 1 - s->selected;
-            InvalidateRect(window, nullptr, FALSE);
-        }
-        return 0;
-    // 受け取った値が WM_MOUSEMOVE のときに実行する。
-    case WM_MOUSEMOVE:
-        if (int hit = Hit(window, lParam); hit >= 0 && hit != s->selected)
-        {
-            s->selected = hit;
-            InvalidateRect(window, nullptr, FALSE);
-        }
-        return 0;
-    // 受け取った値が WM_LBUTTONUP のときに実行する。
-    case WM_LBUTTONUP:
-        if (int hit = Hit(window, lParam); hit >= 0)
-        {
-            s->selected = hit;
-            s->result = hit + 1;
-        }
-        return 0;
-    // 受け取った値が WM_CLOSE のときに実行する。
-    case WM_CLOSE:
-        s->result = 2;
         return 0;
     }
-    return CallWindowProcW(s->previous, window, message, wParam, lParam);
+    if (message == WM_MOUSEMOVE || message == WM_LBUTTONUP)
+    {
+        if (s->cut < 0)
+            if (int hit = Hit(window, param); hit >= 0)
+            {
+                s->selected = hit;
+                if (message == WM_LBUTTONUP) s->result = hit + 1;
+            }
+        return 0;
+    }
+    if (message == WM_ERASEBKGND) return 1;
+    return CallWindowProcW(s->previous, window, message, key, param);
 }
-// 開始画面を閉じる時に元のウィンドウ処理へ必ず戻す。ゲームの入力に残さない。
 struct Binding
 {
-    HWND window;
-    State state;
-    Binding(HWND w) : window(w)
+    HWND window; State state;
+    explicit Binding(HWND w) : window(w)
     {
-        if (!SetPropW(w, Property, &state))
-            // 処理の失敗を例外として通知し、通常の処理を中断する。
-            throw std::runtime_error("Title state failed");
-        state.previous = reinterpret_cast<WNDPROC>(
-            SetWindowLongPtrW(w, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Procedure)));
+        if (!SetPropW(w, Property, &state)) throw std::runtime_error("Title binding failed");
+        state.previous = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(w, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Procedure)));
     }
     ~Binding()
     {
@@ -213,88 +84,212 @@ struct Binding
         }
     }
 };
-} // namespace
-bool StartScreen::Show(HWND window, int showCommand)
+// 外部音源を使わず 空調の低音と受信ノイズのPCM波形を最初に一度作る
+// 再生中は生成し直さないので ノイズの発生時に処理が重くならない
+class TitleSound
 {
-    Binding binding(window);
-    // ウィンドウのタイトル文字列を更新する。
-    SetWindowTextW(window, L"残像監視室 / ゲーム開始");
-    ShowWindow(window, showCommand);
-    InvalidateRect(window, nullptr, FALSE);
-    UpdateWindow(window);
-    MSG message{};
-    // ここでは敵・修復・ゲーム時間を更新しない。入力待ち中のCPU消費も抑える。
-    while (binding.state.result == 0)
+    ComPtr<IXAudio2> engine;
+    IXAudio2MasteringVoice* master = nullptr;
+    IXAudio2SourceVoice* hum = nullptr;
+    IXAudio2SourceVoice* noise = nullptr;
+    std::vector<short> ambient, burst;
+public:
+    TitleSound()
     {
-        const BOOL result = GetMessageW(&message, nullptr, 0, 0);
-        if (result <= 0)
-            return false;
-        // キー入力から文字入力用のメッセージを生成する。
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+        if (FAILED(XAudio2Create(engine.GetAddressOf()))) return;
+        if (FAILED(engine->CreateMasteringVoice(&master))) return;
+        WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, 44100, 88200, 2, 16, 0};
+        if (FAILED(engine->CreateSourceVoice(&hum, &format))) return;
+        if (FAILED(engine->CreateSourceVoice(&noise, &format))) return;
+        std::mt19937 rng(83); std::uniform_real_distribution<float> random(-1, 1);
+        ambient.resize(44100 * 4); burst.resize(22050);
+        for (size_t i = 0; i < ambient.size(); ++i)
+        {
+            float t = float(i) / 44100;
+            // 50Hzの空調音と100Hzの倍音 音量は小さくして驚かせるだけの音にしない
+            ambient[i] = short(1100 * std::sin(6.2831853f * 50 * t) + 350 * std::sin(6.2831853f * 100 * t));
+        }
+        for (size_t i = 0; i < burst.size(); ++i)
+        {
+            float t = float(i) / float(burst.size());
+            burst[i] = short(4200 * random(rng) * std::sin(3.1415926f * t));
+        }
+        XAUDIO2_BUFFER buffer{};
+        buffer.AudioBytes = UINT32(ambient.size() * sizeof(short));
+        buffer.pAudioData = reinterpret_cast<const BYTE*>(ambient.data());
+        buffer.LoopCount = XAUDIO2_LOOP_INFINITE;
+        hum->SubmitSourceBuffer(&buffer); hum->Start();
     }
-    return binding.state.result == 1;
+    void Glitch()
+    {
+        if (!noise || burst.empty()) return;
+        noise->Stop(); noise->FlushSourceBuffers();
+        XAUDIO2_BUFFER buffer{}; buffer.AudioBytes = UINT32(burst.size() * sizeof(short));
+        buffer.pAudioData = reinterpret_cast<const BYTE*>(burst.data());
+        buffer.Flags = XAUDIO2_END_OF_STREAM;
+        noise->SubmitSourceBuffer(&buffer); noise->Start();
+    }
+    void Volume(float value) { if (hum) hum->SetVolume(value); }
+    ~TitleSound()
+    {
+        // PCM配列より先に音声を破棄し 再生中のメモリ参照を残さない
+        if (noise) noise->DestroyVoice();
+        if (hum) hum->DestroyVoice();
+        if (master) master->DestroyVoice();
+    }
+};
+
+void Draw(HWND window, Renderer& renderer, float seconds, bool ghost, const State& state)
+{
+    RECT client{}; GetClientRect(window, &client);
+    const float w = float(std::max(1L, client.right)), h = float(std::max(1L, client.bottom));
+    renderer.Resize(UINT(w), UINT(h));
+    renderer.roomLight = .36f; renderer.fogDistance = 24; renderer.exposure = .85f;
+    // 固定監視カメラの高い視点 実際のステージを毎フレーム描く
+    // タイトルも監視映像なので、監視カメラ効果を弱めにかける。人影が映る瞬間は乱れを強くする。
+    renderer.post.camera = .6f;
+    renderer.post.fear = ghost ? .65f : 0.f;
+    renderer.Draw({16, 2.8f, 10.8f}, 0, -.12f, false);
+    if (ghost) renderer.DrawEnemy({15.8f, 0, 23.5f}, 3.14159f);
+    // 3Dの描画が終わったので効果をかける。この後のImGuiの文字は歪ませない。
+    renderer.PostProcess();
+    ImGui_ImplDX11_NewFrame(); ImGui_ImplWin32_NewFrame(); ImGui::NewFrame();
+    auto* d = ImGui::GetBackgroundDrawList();
+    auto point = [&](float x, float y) { return ImVec2(x*w,y*h); };
+    // 半透明の青緑と暗い縁を重ね 監視モニターの色味を作る
+    d->AddRectFilled(point(0,0),point(1,1),IM_COL32(8,24,23,45));
+    for (int i=0; i<32; ++i)
+    {
+        float edge = i/900.f;
+        d->AddRect(point(edge,edge),point(1-edge,1-edge),IM_COL32(0,0,0,9),0,0,3);
+    }
+    for (float y=0; y<h; y+=4)
+        d->AddLine({0,y},{w,y},IM_COL32(0,0,0,36));
+    // ノイズ粒子はフレームごとの種で位置を変える 同じ時刻なら同じ画像を再現可能
+    std::mt19937 rng(unsigned(seconds*24)+51);
+    const bool glitch = ghost || (state.cut >= 0 && state.cut < .28f);
+    int count = glitch ? 1700 : 160;
+    for (int i=0; i<count; ++i)
+    {
+        float x=float(rng()%10000)/10000*w, y=float(rng()%10000)/10000*h;
+        int alpha=glitch?90:22;
+        d->AddRectFilled({x,y},{x+float(glitch?9:2),y+2},IM_COL32(200,220,210,alpha));
+    }
+    float band = std::fmod(seconds*.09f,1.f);
+    d->AddRectFilled(point(0,band),point(1,band+.012f),IM_COL32(160,200,180,glitch?100:15));
+    if (glitch)
+        for(int i=0;i<5;++i)
+        {
+            float y=float(rng()%1000)/1000;
+            d->AddRectFilled(point(0,y),point(1,y+.006f),IM_COL32(180,210,200,80));
+        }
+    // 文字の背面だけ暗くして 遠くの人影を隠さず読みやすさを保つ
+    d->AddRectFilledMultiColor(point(0,0),point(.62f,1),IM_COL32(0,4,5,220),IM_COL32(0,4,5,0),IM_COL32(0,4,5,0),IM_COL32(0,4,5,220));
+    auto text=[&](float x,float y,float size,ImU32 color,const char* value)
+    { d->AddText(ImGui::GetFont(),size*h/720,point(x,y),color,value); };
+    const ImU32 white=IM_COL32(218,231,224,255), muted=IM_COL32(137,167,155,255);
+    text(.04f,.045f,20,white,"CAM 01   /   CENTRAL CORRIDOR");
+    char time[64]; snprintf(time,sizeof(time),"02:%02d:%02d   LIVE",int(seconds/60)%60,int(seconds)%60);
+    text(.77f,.045f,19,white,time);
+    if (std::fmod(seconds,2.f)<1.2f) d->AddCircleFilled(point(.745f,.061f),4*h/720,IM_COL32(190,60,54,255));
+    text(.07f,.40f,18,muted,"AFTERIMAGE WATCH");
+    text(.067f,.455f,58,white,"残像監視室");
+    text(.07f,.57f,21,muted,"誰もいないはずの夜を 監視する");
+    for(int i=0;i<2;++i)
+    {
+        float x=i==0?.07f:.35f, right=i==0?.32f:.49f;
+        d->AddRectFilled(point(x,.76f),point(right,.84f),i==state.selected?IM_COL32(120,160,144,100):IM_COL32(4,12,10,140));
+        d->AddRect(point(x,.76f),point(right,.84f),i==state.selected?white:muted);
+        text(x+.018f,.78f,23,white,i==0?"監視を開始  /  ENTER":"終了");
+    }
+    text(.07f,.9f,16,muted,"左右キーで選択  /  クリックでも決定できます");
+    text(.07f,.94f,16,muted,"コントローラー：十字キー・スティックで選択  /  A で決定");
+    text(.77f,.92f,16,muted,"SIGNAL  /  CH 01");
+    if (state.cut>=0)
+    {
+        // 0.28秒で上下の黒帯を閉じる その後は短い黒画面を挟んでゲームへ
+        float close=Smooth(state.cut/.28f);
+        d->AddRectFilled(point(0,0),point(1,close*.5f),IM_COL32(0,0,0,255));
+        d->AddRectFilled(point(0,1-close*.5f),point(1,1),IM_COL32(0,0,0,255));
+        if(state.cut<.36f) d->AddLine(point(.1f,.5f),point(.9f,.5f),IM_COL32(210,240,226,int(255*(1-Smooth(state.cut/.36f)))),2);
+    }
+    ImGui::Render(); ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 }
-void StartScreen::ValidateAndCapture(HWND window)
+// 共用描画装置の設定をタイトル終了時に戻す ゲームの明るさに影響させない
+struct Restore
 {
-    Binding binding(window);
-    auto require = [](bool ok) {
-        if (!ok)
-            // 処理の失敗を例外として通知し、通常の処理を中断する。
-            throw std::runtime_error("Title input check failed");
-    };
-    SendMessageW(window, WM_KEYDOWN, VK_RETURN, 0);
-    require(binding.state.result == 1);
-    binding.state.result = 0;
-    SendMessageW(window, WM_KEYDOWN, VK_TAB, 0);
-    SendMessageW(window, WM_KEYDOWN, VK_RETURN, 0);
-    require(binding.state.result == 2);
-    binding.state.result = 0;
-    SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
-    require(binding.state.result == 2);
-    // 拡大縮小後の実際の座標を使って、ボタンと枠外のクリックを検証。
-    auto l = GetLayout(window);
-    for (int i = 0; i < 2; ++i)
+    Renderer& r; float light, fog, exposure;
+    Restore(Renderer& value):r(value),light(r.roomLight),fog(r.fogDistance),exposure(r.exposure){}
+    ~Restore(){r.roomLight=light;r.fogDistance=fog;r.exposure=exposure;r.post.camera=0;r.post.fear=0;}
+};
+}
+bool StartScreen::Show(HWND window,int showCommand,Renderer& renderer)
+{
+    Restore restore(renderer); Binding binding(window); TitleSound sound;
+    SetWindowTextW(window,L"残像監視室 / 監視映像"); ShowWindow(window,showCommand);
+    auto previous=std::chrono::steady_clock::now();
+    float seconds=0, nextGhost=GhostFirstSeconds, ghostLife=0;
+    std::mt19937 random(std::random_device{}());
+    while(binding.state.result!=2)
     {
-        binding.state.result = 0;
-        auto x = l.x + int((Buttons[i].left + 20) * l.scale), y = l.y + int((Buttons[i].top + 20) * l.scale);
-        SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
-        require(binding.state.result == i + 1);
+        MSG message{};
+        while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE))
+        {
+            if(message.message==WM_QUIT){PostQuitMessage(int(message.wParam));return false;}
+            TranslateMessage(&message); DispatchMessageW(&message);
+        }
+        if(binding.state.result==2) break;
+        auto now=std::chrono::steady_clock::now();
+        float dt=std::min(.05f,std::chrono::duration<float>(now-previous).count()); previous=now;
+        // 最小化や別アプリ操作中は音とアニメーションを止める
+        if(IsIconic(window)||GetForegroundWindow()!=window){sound.Volume(0);Sleep(20);continue;}
+        sound.Volume(binding.state.cut<0?1.f:0.f);
+        // コントローラー：十字キー・左スティック・LB/RBで選択、AかStartで決定、Backで終了
+        Gamepad::Poll();
+        if(binding.state.cut<0)
+        {
+            const unsigned move=Gamepad::DPadLeft|Gamepad::DPadRight|Gamepad::DPadUp|Gamepad::DPadDown|
+                Gamepad::StickLeft|Gamepad::StickRight|Gamepad::StickUp|Gamepad::StickDown|Gamepad::LB|Gamepad::RB;
+            if(Gamepad::Pressed(move)) binding.state.selected=1-binding.state.selected;
+            if(Gamepad::Pressed(Gamepad::A|Gamepad::Start)) binding.state.result=binding.state.selected+1;
+        }
+        if(Gamepad::Pressed(Gamepad::Back)) binding.state.result=2;
+        seconds+=dt; ghostLife=std::max(0.f,ghostLife-dt);
+        if(seconds>=nextGhost && binding.state.cut<0)
+        {
+            ghostLife=.35f; nextGhost=seconds+float(7+random()%9); sound.Glitch();
+        }
+        if(binding.state.result==1 && binding.state.cut<0){binding.state.cut=0;sound.Glitch();}
+        if(binding.state.cut>=0)
+        {
+            binding.state.cut+=dt;
+            if(binding.state.cut>=CutSeconds) return true;
+        }
+        Draw(window,renderer,seconds,ghostLife>0,binding.state); renderer.Present(true);
     }
-    binding.state.result = 0;
-    SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(0, 0));
-    require(binding.state.result == 0);
-    SendMessageW(window, WM_CLOSE, 0, 0);
-    require(binding.state.result == 2);
-    // 表示と同じDrawをDIBへ描き、画像として確認できるよう保存する。
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = Width;
-    info.bmiHeader.biHeight = -Height;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    void *bits = nullptr;
-    HDC dc = CreateCompatibleDC(nullptr);
-    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!bitmap)
-    {
-        DeleteDC(dc);
-        // 処理の失敗を例外として通知し、通常の処理を中断する。
-        throw std::runtime_error("Title capture failed");
-    }
-    auto old = SelectObject(dc, bitmap);
-    // 現在の状態を画面に描く。
-    Draw(dc, 0);
-    GdiFlush();
-    BITMAPFILEHEADER header{};
-    header.bfType = 0x4d42;
-    header.bfOffBits = sizeof(header) + sizeof(BITMAPINFOHEADER);
-    header.bfSize = header.bfOffBits + Width * Height * 4;
-    std::ofstream out("title-preview.bmp", std::ios::binary);
-    out.write(reinterpret_cast<char *>(&header), sizeof(header));
-    out.write(reinterpret_cast<char *>(&info.bmiHeader), sizeof(BITMAPINFOHEADER));
-    out.write(static_cast<char *>(bits), Width * Height * 4);
-    SelectObject(dc, old);
-    DeleteObject(bitmap);
-    DeleteDC(dc);
+    return false;
+}
+void StartScreen::ValidateAndCapture(HWND window,Renderer& renderer)
+{
+    Restore restore(renderer); Binding binding(window);
+    auto require=[](bool ok){if(!ok)throw std::runtime_error("Title check failed");};
+    SendMessageW(window,WM_KEYDOWN,VK_RETURN,0); require(binding.state.result==1);
+    binding.state.result=0; SendMessageW(window,WM_KEYDOWN,VK_TAB,0);
+    SendMessageW(window,WM_KEYDOWN,VK_RETURN,0); require(binding.state.result==2);
+    binding.state.cut=.1f; binding.state.result=1;
+    SendMessageW(window,WM_KEYDOWN,VK_TAB,0);require(binding.state.selected==1);
+    binding.state.cut=-1;binding.state.selected=0;
+    RECT client{}; GetClientRect(window,&client);
+    binding.state.result=0;
+    SendMessageW(window,WM_LBUTTONUP,0,MAKELPARAM(int(client.right*.1f),int(client.bottom*.8f)));
+    require(binding.state.result==1);
+    binding.state.result=0;
+    SendMessageW(window,WM_LBUTTONUP,0,MAKELPARAM(0,0)); require(binding.state.result==0);
+    SendMessageW(window,WM_KEYDOWN,VK_ESCAPE,0); require(binding.state.result==2);
+    binding.state.result=0; SendMessageW(window,WM_CLOSE,0,0); require(binding.state.result==2);
+    Draw(window,renderer,2,false,binding.state); renderer.SavePreview("title-preview.bmp");
+    Draw(window,renderer,4.6f,true,binding.state); renderer.SavePreview("title-ghost.bmp");
+    binding.state.cut=.14f;Draw(window,renderer,5,true,binding.state);renderer.SavePreview("title-cut.bmp");
+    binding.state.cut=.5f;Draw(window,renderer,5,false,binding.state);renderer.SavePreview("title-black.bmp");
+    require(Smooth(0)==0 && Smooth(1)==1);
 }

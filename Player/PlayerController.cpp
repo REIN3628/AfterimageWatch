@@ -2,6 +2,7 @@
 #include "PlayerController.h"
 #include "../Gameplay/TensionSettings.h"
 #include <windows.h>
+#include "../Input/Gamepad.h"
 // 型や名前を短く記述できるようにする。
 using DirectX::XMFLOAT3;
 namespace
@@ -9,7 +10,8 @@ namespace
 bool Held(int key)
 {
     // 0x8000のビットが立っていれば現在押されている。押されている間だけtrueを返す。
-    return (GetAsyncKeyState(key) & 0x8000) != 0;
+    // コントローラーの対応ボタン（Shift→LB/L3）も押下として扱う。
+    return (GetAsyncKeyState(key) & 0x8000) != 0 || Gamepad::HeldAs(key);
 }
 } // namespace
 // カメラの高さは固定。斜め移動の速度を正規化し、小刻みな移動で薄い壁のすり抜けを防ぐ。
@@ -19,6 +21,18 @@ void PlayerController::Move(const Stage &stage, XMFLOAT3 &eye, float yaw, float 
     float forward = (Held('W') ? 1.0f : 0.0f) - (Held('S') ? 1.0f : 0.0f);
     // Dで右移動、Aで左移動。同時押しは0になる。
     float right = (Held('D') ? 1.0f : 0.0f) - (Held('A') ? 1.0f : 0.0f);
+    // コントローラー：キーボードの移動入力がない時だけ左スティックで移動する。
+    // 倒した量に合わせて速さを変える（少し倒すとゆっくり歩く）。
+    if (forward == 0 && right == 0)
+    {
+        float padForward = Gamepad::LeftY(), padRight = Gamepad::LeftX();
+        float amount = std::min(1.0f, std::sqrt(padForward * padForward + padRight * padRight));
+        if (amount > 0)
+        {
+            MoveInput(stage, eye, yaw, seconds * amount, padForward, padRight, Held(VK_SHIFT));
+            return;
+        }
+    }
     // 入力方向を移動量に変換し、壁との衝突を調べながら移動する。
     MoveInput(stage, eye, yaw, seconds, forward, right, Held(VK_SHIFT));
 }

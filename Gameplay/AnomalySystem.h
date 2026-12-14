@@ -46,7 +46,8 @@ class AnomalySystem
             auto &e = events[i];
             e = {};
             e.kind = i;
-            e.start = 30.0f + i * 38 + static_cast<float>(random() % 11);
+            // 発生予定は勤務6分を基準に作り、勤務時間に合わせて縮める（3分なら半分）。
+            e.start = (30.0f + i * 38 + static_cast<float>(random() % 11)) * (NightShift::Duration / 360.0f);
             e.position = spots[order[i]];
             e.box = stage.boxes.size();
             auto marker = e.position;
@@ -91,7 +92,7 @@ class AnomalySystem
         bool changed = false;
         for (auto &e : events)
         {
-            if (night.elapsed < NightShift::Duration - 60 && e.kind < enabledTypes && !e.active && night.elapsed >= e.start && ActiveCount() < maxActive &&
+            if (night.elapsed < NightShift::Duration * 5 / 6 && e.kind < enabledTypes && !e.active && night.elapsed >= e.start && ActiveCount() < maxActive &&
                 night.elapsed >= nextAllowed)
             {
                 e.active = true;
@@ -127,7 +128,7 @@ class AnomalySystem
         e.active = false;
         e.done = false;
         e.seen = false;
-        e.start = night.elapsed + 100 + static_cast<float>(randomGenerator() % 31);
+        e.start = night.elapsed + (100 + static_cast<float>(randomGenerator() % 31)) * (NightShift::Duration / 360.0f);
         stage.boxes[e.box].color = {.1f, .7f, .3f};
         // 異変を解決済みにして回復と次回発生時刻を更新する。
         night.Resolve();
